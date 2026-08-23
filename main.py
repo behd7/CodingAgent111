@@ -1,0 +1,171 @@
+import signal
+
+from uuid import uuid4
+
+from langgraph.errors import GraphDrained
+from langgraph.runtime import RunControl
+
+from agent import build_agent
+from observability import AgentObserver
+
+
+def run_agent_turn(
+    agent,
+    user_input: str,
+    config: dict,
+    observer: AgentObserver
+) -> bool:
+    """Run one Agent turn with LangGraph cooperative interruption."""
+
+    updates = None
+    control = RunControl()
+    previous_handler = signal.getsignal(signal.SIGINT)
+
+
+    def request_interrupt(_signum, _frame):
+        """Ask LangGraph to stop at the next safe graph boundary."""
+
+        if control.drain_requested:
+            raise KeyboardInterrupt
+
+
+        control.request_drain("user_interrupt")
+        print("\n[Interrupt Requested] 正在安全中断当前回答...")
+
+
+    signal.signal(signal.SIGINT, request_interrupt)
+
+
+    try:
+
+        updates = agent.stream(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": user_input
+                    }
+                ]
+            },
+            config=config,
+            stream_mode="updates",
+            control=control
+        )
+
+
+        for update in updates:
+            observer.handle(update)
+
+
+        return True
+
+
+    except GraphDrained as e:
+
+        observer.interrupted(e.reason)
+        print("\n[Interrupted] 当前回答已中断。")
+        return False
+
+
+    except KeyboardInterrupt:
+
+        observer.interrupted("forced_interrupt")
+        print("\n[Interrupted] 当前回答已强制中断。")
+        return False
+
+
+    except Exception as e:
+
+        observer.error(e)
+        print(f"\nAgent execution failed: {e}")
+        return False
+
+
+    finally:
+
+        signal.signal(signal.SIGINT, previous_handler)
+        close = getattr(updates, "close", None)
+
+
+        if callable(close):
+
+            try:
+                close()
+            except Exception:
+                pass
+
+
+def main():
+    """Run the Coding Agent command-line interface."""
+
+    agent = build_agent()
+    thread_id = str(uuid4())
+    observer = AgentObserver(thread_id)
+
+
+    print("CodingAgent111")
+    print("输入 /new 开始新会话，输入 /exit 退出。")
+    print("回答过程中按 Ctrl+C 可以中断当前回答。")
+    print(f"日志文件: {observer.path}")
+
+
+    try:
+
+        while True:
+
+            try:
+                user_input = input("\nYou: ").strip()
+
+
+            except (EOFError, KeyboardInterrupt):
+
+                print("\nBye.")
+                break
+
+
+            if not user_input:
+                continue
+
+
+            if user_input.lower() in {"/exit", "/quit"}:
+
+                print("Bye.")
+                break
+
+
+            if user_input.lower() == "/new":
+
+                observer.close()
+                thread_id = str(uuid4())
+                observer = AgentObserver(thread_id)
+
+                print("已开始新会话。")
+                print(f"日志文件: {observer.path}")
+                continue
+
+
+            config = {
+                "configurable": {
+                    "thread_id": thread_id
+                }
+            }
+
+
+            observer.user(user_input)
+
+
+            run_agent_turn(
+                agent,
+                user_input,
+                config,
+                observer
+            )
+
+
+    finally:
+
+        observer.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,4 +1,4 @@
 model:
-  model: gpt-5
+  model: deepseek-v4-flash
   model_provider: openai
   temperature: 0.0
