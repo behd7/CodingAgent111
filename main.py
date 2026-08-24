@@ -18,7 +18,7 @@ async def run_agent_turn(
 ) -> bool:
     """Run one Agent turn with LangGraph cooperative interruption."""
 
-    updates = None
+    stream = None
     control = RunControl()
     previous_handler = signal.getsignal(signal.SIGINT)
 
@@ -39,7 +39,7 @@ async def run_agent_turn(
 
     try:
 
-        updates = agent.astream(
+        stream = agent.astream_events(
             {
                 "messages": [
                     {
@@ -49,13 +49,13 @@ async def run_agent_turn(
                 ]
             },
             config=config,
-            stream_mode="updates",
-            control=control
+            control=control,
+            version="v2"
         )
 
 
-        async for update in updates:
-            observer.handle(update)
+        async for event in stream:
+            observer.handle(event)
 
 
         return True
@@ -85,7 +85,7 @@ async def run_agent_turn(
     finally:
 
         signal.signal(signal.SIGINT, previous_handler)
-        close = getattr(updates, "aclose", None)
+        close = getattr(stream, "aclose", None)
 
 
         if callable(close):

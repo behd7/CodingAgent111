@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage
 
 
 LOG_DIR = Path(__file__).parent.resolve() / "logs"
@@ -25,6 +25,8 @@ class AgentObserver:
         self.thread_id = thread_id
         self.log_dir = Path(log_dir).resolve()
         self.write_error_reported = False
+        self._streaming = False
+        self._stream_buffer: list[str] = []
 
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         self.path = self.log_dir / f"{timestamp}-{thread_id[:8]}.jsonl"
@@ -42,27 +44,49 @@ class AgentObserver:
     def close(self):
         self._write("session_end")
 
-    def handle(self, update: Any):
-        """Display and log one update from agent.stream()."""
+    def handle(self, event: Any):
+        """Display and log one event from agent.astream_events()."""
 
-        if not isinstance(update, dict):
+        if not isinstance(event, dict):
             return
 
-        for node_update in update.values():
-            if not isinstance(node_update, dict):
-                continue
+        event_type = event.get("event")
+        name = event.get("name", "")
+        data = event.get("data") or {}
 
-            messages = node_update.get("messages", [])
-            if not isinstance(messages, list):
-                continue
+        if event_type == "on_chat_model_stream":
+            chunk = data.get("chunk")
+            text = self._message_text(chunk)
+            if not text:
+                return
+            if not self._streaming:
+                print("\n[Agent]")
+                self._streaming = True
+            print(text, end="", flush=True)
+            self._stream_buffer.append(text)
 
-            for message in messages:
-                if isinstance(message, AIMessage):
-                    self._handle_ai_message(message)
-                elif isinstance(message, ToolMessage):
-                    self._handle_tool_message(message)
+        elif event_type == "on_chat_model_end":
+            streamed_text = "".join(self._stream_buffer)
+            self._stream_buffer.clear()
+            if self._streaming:
+                print()
+                self._streaming = False
+            output = data.get("output")
+            if isinstance(output, AIMessage):
+                self._handle_ai_message(output, streamed_text=streamed_text)
 
-    def _handle_ai_message(self, message: AIMessage):
+        elif event_type == "on_tool_end":
+            output = data.get("output")
+            content = self._message_text(output)
+            self._show(f"Tool Result: {name}", content)
+            self._write(
+                "tool_result",
+                tool=name,
+                content=content
+            )
+
+
+    def _handle_ai_message(self, message: AIMessage, streamed_text: str = ""):
         for tool_call in message.tool_calls:
             name = tool_call.get("name", "unknown")
             arguments = tool_call.get("args", {})
@@ -75,22 +99,11 @@ class AgentObserver:
                 arguments=arguments
             )
 
-        text = self._message_text(message).strip()
+        text = self._message_text(message).strip() or streamed_text.strip()
         if text:
-            self._show("Agent", text)
+            if not streamed_text:
+                self._show("Agent", text)
             self._write("assistant", content=text)
-
-    def _handle_tool_message(self, message: ToolMessage):
-        name = message.name or "unknown"
-        content = self._message_text(message)
-
-        self._show(f"Tool Result: {name}", content)
-        self._write(
-            "tool_result",
-            tool=name,
-            tool_call_id=message.tool_call_id,
-            content=content
-        )
 
     def _show(self, title: str, value: Any, json_value: bool = False):
         """Print one terminal event with redaction and truncation."""
@@ -179,13 +192,21 @@ class AgentObserver:
 
     @staticmethod
     def _message_text(message: Any) -> str:
-        """Extract visible text from a LangChain message."""
+        """Extract visible text from a LangChain message or raw value."""
 
-        if isinstance(message.content, str):
-            return message.content
+        if message is None:
+            return ""
+        if isinstance(message, str):
+            return message
+
+        content = getattr(message, "content", None)
+        if content is None:
+            return str(message)
+        if isinstance(content, str):
+            return content
 
         parts = []
-        for block in message.content:
+        for block in content:
             if isinstance(block, str):
                 parts.append(block)
             elif isinstance(block, dict) and block.get("text"):
