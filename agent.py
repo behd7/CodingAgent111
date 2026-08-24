@@ -148,8 +148,6 @@ and run appropriate tests or checks before reporting completion.
     if not instructions:
         return base
     prompt = f"{base}\n{instructions}\n"
-    print(prompt)
-    print("-------------------------------------------------------")
     return prompt
 
 
