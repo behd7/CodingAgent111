@@ -29,6 +29,7 @@ async def run_agent_turn(
 
         if control.drain_requested:
             main_task.cancel()
+            return
 
         control.request_drain("user_interrupt")
         print("\n[Interrupt Requested] 正在安全中断当前回答...")

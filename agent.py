@@ -117,6 +117,7 @@ def load_project_instructions(
 
     body = "\n\n".join(blocks)
     return (
+      "Project instructions (AGENTS.md / CLAUDE.md) are provided in the <project_context> block below; you do not need to search for them. For a given file, follow the most specific (deepest directory) instruction block that applies; shallower blocks are overridden by deeper ones.\n"+
         "<project_context>\n"
         "\nProject-specific instructions and guidelines:\n\n"
         + body
@@ -131,17 +132,8 @@ def build_system_prompt() -> str:
     提示词，Agent 无需再自行检索这些文件。
     """
 
-    base = """You are a Coding Agent working inside a project.
-
-Use the provided tools to inspect, modify, and verify the project.
-
-Project instructions (AGENTS.md / CLAUDE.md) are provided in the
-<project_context> block below; you do not need to search for them. For a
-given file, follow the most specific (deepest directory) instruction block
-that applies; shallower blocks are overridden by deeper ones.
-
-For code changes, inspect relevant files first, make targeted edits,
-and run appropriate tests or checks before reporting completion.
+    base = """You are a Coding Agent. 
+For code changes, inspect relevant files first, make targeted edits, and run appropriate tests or checks before reporting completion.
 """
 
     instructions = load_project_instructions()
