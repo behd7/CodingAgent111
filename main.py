@@ -1,3 +1,4 @@
+import asyncio
 import signal
 
 from uuid import uuid4
@@ -90,12 +91,12 @@ async def run_agent_turn(
         if callable(close):
 
             try:
-                close()
+                await close()
             except Exception:
                 pass
 
 
-def main():
+async def main():
     """Run the Coding Agent command-line interface."""
 
     agent = build_agent()
@@ -154,12 +155,12 @@ def main():
             observer.user(user_input)
 
 
-            run_agent_turn(
+            await run_agent_turn(
                 agent,
                 user_input,
                 config,
                 observer
-            )
+                )
 
 
     finally:
@@ -168,4 +169,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
