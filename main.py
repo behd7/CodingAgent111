@@ -21,14 +21,14 @@ async def run_agent_turn(
     stream = None
     control = RunControl()
     previous_handler = signal.getsignal(signal.SIGINT)
+    main_task=asyncio.current_task()
 
 
     def request_interrupt(_signum, _frame):
         """Ask LangGraph to stop at the next safe graph boundary."""
 
         if control.drain_requested:
-            raise KeyboardInterrupt
-
+            main_task.cancel()
 
         control.request_drain("user_interrupt")
         print("\n[Interrupt Requested] 正在安全中断当前回答...")
@@ -68,7 +68,7 @@ async def run_agent_turn(
         return False
 
 
-    except KeyboardInterrupt:
+    except asyncio.CancelledError:
 
         observer.interrupted("forced_interrupt")
         print("\n[Interrupted] 当前回答已强制中断。")
