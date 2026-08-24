@@ -9,7 +9,7 @@ from agent import build_agent
 from observability import AgentObserver
 
 
-def run_agent_turn(
+async def run_agent_turn(
     agent,
     user_input: str,
     config: dict,
@@ -38,7 +38,7 @@ def run_agent_turn(
 
     try:
 
-        updates = agent.stream(
+        updates = agent.astream(
             {
                 "messages": [
                     {
@@ -53,7 +53,7 @@ def run_agent_turn(
         )
 
 
-        for update in updates:
+        async for update in updates:
             observer.handle(update)
 
 
@@ -84,7 +84,7 @@ def run_agent_turn(
     finally:
 
         signal.signal(signal.SIGINT, previous_handler)
-        close = getattr(updates, "close", None)
+        close = getattr(updates, "aclose", None)
 
 
         if callable(close):

@@ -29,3 +29,16 @@ ALL_TOOLS = [
     git_status,
     git_diff
 ]
+
+
+# create_deep_agent 已经提供 ls、glob、grep、read_file、
+# write_file、edit_file 和 delete。这里只注入不重名的扩展工具，
+# 避免覆盖 DeepAgents 原生工具及其参数格式。
+DEEP_AGENT_TOOLS = [
+    apply_patch,
+    move_file,
+    delete_file,
+    bash,
+    git_status,
+    git_diff
+]
