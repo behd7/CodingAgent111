@@ -49,7 +49,7 @@ async def run_agent_turn(
                 ]
             },
             config=config,
-            stream_mode="updates",
+            stream_mode=["messages", "updates"],
             control=control
         )
 
@@ -99,7 +99,7 @@ async def run_agent_turn(
 async def main():
     """Run the Coding Agent command-line interface."""
 
-    agent = build_agent()
+    agent = await build_agent()
     thread_id = str(uuid4())
     observer = AgentObserver(thread_id)
 

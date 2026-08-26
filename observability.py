@@ -5,7 +5,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    ToolMessage
+)
 
 
 LOG_DIR = Path(__file__).parent.resolve() / "logs"
@@ -25,6 +29,7 @@ class AgentObserver:
         self.thread_id = thread_id
         self.log_dir = Path(log_dir).resolve()
         self.write_error_reported = False
+        self.streaming_text = []
 
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         self.path = self.log_dir / f"{timestamp}-{thread_id[:8]}.jsonl"
@@ -34,16 +39,32 @@ class AgentObserver:
         self._write("user", content=content)
 
     def error(self, error: Exception):
+        self._finish_stream("assistant_partial")
         self._write("error", message=str(error))
 
     def interrupted(self, reason: str):
+        self._finish_stream("assistant_partial")
         self._write("interrupted", reason=reason)
 
     def close(self):
+        self._finish_stream("assistant_partial")
         self._write("session_end")
 
     def handle(self, update: Any):
         """Display and log one update from agent.stream()."""
+
+        if (
+            isinstance(update, tuple)
+            and len(update) == 2
+        ):
+
+            stream_mode, update = update
+
+
+            if stream_mode == "messages":
+                self._handle_message_chunk(update)
+                return
+
 
         if not isinstance(update, dict):
             return
@@ -62,7 +83,52 @@ class AgentObserver:
                 elif isinstance(message, ToolMessage):
                     self._handle_tool_message(message)
 
+    def _handle_message_chunk(self, update: Any):
+        """Print one visible LLM token from messages stream mode."""
+
+        if not (
+            isinstance(update, tuple)
+            and len(update) == 2
+        ):
+            return
+
+
+        message, _metadata = update
+
+
+        if not isinstance(message, AIMessageChunk):
+            return
+
+
+        text = self._message_text(message)
+
+
+        if not text:
+            return
+
+
+        if not self.streaming_text:
+            print("\n[Agent]")
+
+
+        print(
+            self._clean(text, TERMINAL_LIMIT),
+            end="",
+            flush=True
+        )
+
+
+        self.streaming_text.append(text)
+
     def _handle_ai_message(self, message: AIMessage):
+        text = self._message_text(message).strip()
+        had_stream = bool(self.streaming_text)
+
+
+        if had_stream:
+            self._finish_stream("assistant", text or None)
+
+
         for tool_call in message.tool_calls:
             name = tool_call.get("name", "unknown")
             arguments = tool_call.get("args", {})
@@ -75,8 +141,7 @@ class AgentObserver:
                 arguments=arguments
             )
 
-        text = self._message_text(message).strip()
-        if text:
+        if text and not had_stream:
             self._show("Agent", text)
             self._write("assistant", content=text)
 
@@ -91,6 +156,28 @@ class AgentObserver:
             tool_call_id=message.tool_call_id,
             content=content
         )
+
+    def _finish_stream(
+        self,
+        event_type: str,
+        final_text: str | None = None
+    ):
+        """Finish token output and write it once to the log."""
+
+        if not self.streaming_text:
+            return
+
+
+        print()
+
+
+        content = final_text or "".join(
+            self.streaming_text
+        )
+
+
+        self.streaming_text.clear()
+        self._write(event_type, content=content)
 
     def _show(self, title: str, value: Any, json_value: bool = False):
         """Print one terminal event with redaction and truncation."""

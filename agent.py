@@ -4,6 +4,7 @@ from deepagents import create_deep_agent
 from deepagents.backends.filesystem import FilesystemBackend
 from langgraph.checkpoint.memory import InMemorySaver
 
+from codebase_memory import load_codebase_memory_tools
 from settings import load_model
 from Tools import DEEP_AGENT_TOOLS
 
@@ -28,6 +29,17 @@ Before working on a task:
 4. When multiple AGENTS.md files apply, the deepest one has priority.
 For code changes, inspect relevant files first, make targeted edits,
 and run appropriate tests or checks before reporting completion.
+
+For repository-wide structural questions, prefer the code index tools:
+
+- get_architecture for a repository overview.
+- search_graph for definitions and structural search.
+- trace_path for callers and callees.
+- get_code_snippet before editing a symbol.
+- detect_changes for change impact.
+
+The code index is a navigation aid. Read the relevant source files before
+making changes, and use normal file tools to modify and verify code.
 """
 
 
@@ -41,18 +53,19 @@ def get_skill_directories() -> list[str]:
     ]
 
 
-def build_agent():
-    """Create the Deep Agent with native Skill loading."""
+async def build_agent():
+    """Create the Deep Agent with Skills and MCP code-index tools."""
 
     backend = FilesystemBackend(
         root_dir=PROJECT_ROOT,
         virtual_mode=True
     )
 
+    code_index_tools = await load_codebase_memory_tools()
 
     return create_deep_agent(
         model=load_model(),
-        tools=DEEP_AGENT_TOOLS,
+        tools=[*DEEP_AGENT_TOOLS, *code_index_tools],
         system_prompt=SYSTEM_PROMPT,
         skills=get_skill_directories() or None,
         backend=backend,
