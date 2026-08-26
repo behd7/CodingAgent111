@@ -8,6 +8,8 @@ __pycache__/
 # Virtual environments
 .venv/
 venv/
+.uv-cache/
+.codebase-memory/
 
 # Local Agent logs
 logs/

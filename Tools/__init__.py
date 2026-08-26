@@ -40,5 +40,5 @@ DEEP_AGENT_TOOLS = [
     delete_file,
     bash,
     git_status,
-    git_diff
+    git_diff,
 ]

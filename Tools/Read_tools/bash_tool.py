@@ -1,4 +1,4 @@
-import subprocess
+import asyncio
 
 from pathlib import Path
 
@@ -32,8 +32,34 @@ class BashInput(BaseModel):
     )
 
 
+async def _stop_process(
+    process: asyncio.subprocess.Process
+):
+    """Stop an asynchronous subprocess and wait for cleanup."""
+
+    if process.returncode is not None:
+        return
+
+
+    process.terminate()
+
+
+    try:
+
+        await asyncio.wait_for(
+            process.wait(),
+            timeout=3
+        )
+
+
+    except asyncio.TimeoutError:
+
+        process.kill()
+        await process.wait()
+
+
 @tool(args_schema=BashInput)
-def bash(
+async def bash(
     command: str,
     timeout: int = 60
 ) -> str:
@@ -51,12 +77,15 @@ def bash(
     Returns command exit code, stdout and stderr.
     """
 
+    process = None
+
+
     try:
 
         # ----------------------------------------------------
-        # subprocess.run()
+        # asyncio.create_subprocess_shell()
         #
-        # 启动一个新的系统进程来执行命令。
+        # 异步启动一个新的系统进程来执行命令。
         #
         # command：
         #
@@ -83,7 +112,7 @@ def bash(
         # 通常 /bin/sh
         #
         #
-        # capture_output=True
+        # stdout / stderr = PIPE
         #
         # 捕获：
         #
@@ -91,19 +120,32 @@ def bash(
         # stderr
         #
         #
-        # text=True
-        #
-        # 返回 Python 字符串，
-        # 而不是 bytes。
+        # communicate() 返回 bytes，完成后统一按 UTF-8
+        # 解码，并使用替代字符处理无法解析的内容。
         # ----------------------------------------------------
 
-        result = subprocess.run(
+        process = await asyncio.create_subprocess_shell(
             command,
-            shell=True,
             cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE
+        )
+
+
+        stdout_bytes, stderr_bytes = await asyncio.wait_for(
+            process.communicate(),
             timeout=timeout
+        )
+
+
+        stdout = stdout_bytes.decode(
+            "utf-8",
+            errors="replace"
+        )
+
+        stderr = stderr_bytes.decode(
+            "utf-8",
+            errors="replace"
         )
 
 
@@ -124,13 +166,13 @@ COMMAND:
 {command}
 
 EXIT CODE:
-{result.returncode}
+{process.returncode}
 
 STDOUT:
-{result.stdout}
+{stdout}
 
 STDERR:
-{result.stderr}
+{stderr}
 """.strip()
 
 
@@ -141,13 +183,29 @@ STDERR:
     # 命令超时
     # --------------------------------------------------------
 
-    except subprocess.TimeoutExpired:
+    except asyncio.TimeoutError:
+
+        if process is not None:
+            await _stop_process(process)
 
         return (
             f"Command timed out after "
             f"{timeout} seconds:\n"
             f"{command}"
         )
+
+
+    # --------------------------------------------------------
+    # Agent 当前 turn 被取消时，终止仍在运行的子进程。
+    # --------------------------------------------------------
+
+    except asyncio.CancelledError:
+
+        if process is not None:
+            await _stop_process(process)
+
+
+        raise
 
 
     # --------------------------------------------------------

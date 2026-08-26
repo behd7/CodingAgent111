@@ -2,3 +2,8 @@ model:
   model: deepseek-v4-flash
   model_provider: openai
   temperature: 0.0
+code_index:
+  enabled: true
+  auto_index: true
+  required: false
+  command: codebase-memory-mcp
