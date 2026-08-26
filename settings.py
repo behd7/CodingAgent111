@@ -5,8 +5,38 @@ from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 
 
-PROJECT_ROOT = Path(__file__).parent.resolve()
-CONFIG_DIR = PROJECT_ROOT / "config"
+PROJECT_MARKERS = (
+    ".git",
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "requirements.txt",
+    "package.json",
+    "Cargo.toml",
+    "go.mod",
+    ".hg",
+)
+
+
+def detect_project_root(start: Path | None = None) -> Path:
+    """Find the nearest ancestor containing a project marker."""
+
+    start = (start or Path.cwd()).resolve()
+    current = start
+
+    while True:
+        if any((current / marker).exists() for marker in PROJECT_MARKERS):
+            return current
+
+        if current.parent == current:
+            return start
+
+        current = current.parent
+
+
+PROJECT_ROOT = detect_project_root()
+AGENT_ROOT = Path(__file__).parent.resolve()
+CONFIG_DIR = AGENT_ROOT / "config"
 
 
 def load_model():

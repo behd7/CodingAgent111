@@ -6,39 +6,10 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from codebase_memory import load_codebase_memory_tools
 from settings import load_model
+from settings import PROJECT_ROOT, CONFIG_DIR, AGENT_ROOT
 from Tools import DEEP_AGENT_TOOLS
 
 
-PROJECT_MARKERS = (
-    ".git",
-    "pyproject.toml",
-    "setup.py",
-    "setup.cfg",
-    "requirements.txt",
-    "package.json",
-    "Cargo.toml",
-    "go.mod",
-    ".hg",
-)
-
-
-def detect_project_root(start: Path | None = None) -> Path:
-    """Find the nearest ancestor containing a project marker."""
-
-    start = (start or Path.cwd()).resolve()
-    current = start
-
-    while True:
-        if any((current / marker).exists() for marker in PROJECT_MARKERS):
-            return current
-
-        if current.parent == current:
-            return start
-
-        current = current.parent
-
-
-PROJECT_ROOT = detect_project_root()
 
 
 SKILL_DIRECTORY_CANDIDATES = (

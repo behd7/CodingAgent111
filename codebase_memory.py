@@ -11,10 +11,9 @@ from pathlib import Path
 import yaml
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from settings import PROJECT_ROOT, CONFIG_DIR, AGENT_ROOT
 
-
-PROJECT_ROOT = Path(__file__).parent.resolve()
-CONFIG_FILE = PROJECT_ROOT / "config" / "agent.yaml"
+CONFIG_FILE = CONFIG_DIR / "agent.yaml"
 
 
 # 索引在启动时由程序更新；Agent 只获得只读查询工具。
