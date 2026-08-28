@@ -3,6 +3,7 @@ import re
 
 from datetime import datetime, timezone
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 from langchain_core.messages import AIMessage
@@ -27,6 +28,7 @@ class AgentObserver:
         self.write_error_reported = False
         self._streaming = False
         self._stream_buffer: list[str] = []
+        self._tool_started_at: dict[str, float] = {}
 
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         self.path = self.log_dir / f"{timestamp}-{thread_id[:8]}.jsonl"
@@ -40,6 +42,28 @@ class AgentObserver:
 
     def interrupted(self, reason: str):
         self._write("interrupted", reason=reason)
+
+    def command(self, name: str):
+        self._write("command", name=name)
+
+    def code_index(
+        self,
+        *,
+        event: str,
+        message: str,
+        show: bool = True,
+        **data: Any,
+    ):
+        """Display and log a code-index lifecycle event."""
+
+        if show:
+            self._show("Code Index", message)
+        self._write(
+            "code_index",
+            event=event,
+            message=message,
+            **data,
+        )
 
     def close(self):
         self._write("session_end")
@@ -75,14 +99,35 @@ class AgentObserver:
             if isinstance(output, AIMessage):
                 self._handle_ai_message(output, streamed_text=streamed_text)
 
+        elif event_type == "on_tool_start":
+            run_id = str(event.get("run_id", ""))
+            if run_id:
+                self._tool_started_at[run_id] = perf_counter()
+
         elif event_type == "on_tool_end":
             output = data.get("output")
             content = self._message_text(output)
-            self._show(f"Tool Result: {name}", content)
+            duration_ms = self._tool_duration(event.get("run_id"))
+            title = f"Tool Result: {name}"
+            if duration_ms is not None:
+                title += f" ({duration_ms} ms)"
+            self._show(title, content)
             self._write(
                 "tool_result",
                 tool=name,
-                content=content
+                content=content,
+                duration_ms=duration_ms,
+            )
+
+        elif event_type == "on_tool_error":
+            duration_ms = self._tool_duration(event.get("run_id"))
+            error = data.get("error")
+            self._show(f"Tool Error: {name}", error)
+            self._write(
+                "tool_error",
+                tool=name,
+                message=str(error),
+                duration_ms=duration_ms,
             )
 
 
@@ -118,6 +163,12 @@ class AgentObserver:
 
         print(f"\n[{title}]")
         print(self._clean(str(value), TERMINAL_LIMIT))
+
+    def _tool_duration(self, run_id: Any) -> int | None:
+        started_at = self._tool_started_at.pop(str(run_id or ""), None)
+        if started_at is None:
+            return None
+        return round((perf_counter() - started_at) * 1000)
 
     def _write(self, event_type: str, **data: Any):
         """Write one safe log event without interrupting the Agent."""

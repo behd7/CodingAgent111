@@ -4,9 +4,8 @@ from deepagents import create_deep_agent
 from deepagents.backends.filesystem import FilesystemBackend
 from langgraph.checkpoint.memory import InMemorySaver
 
-from codebase_memory import load_codebase_memory_tools
-from settings import load_model
-from settings import PROJECT_ROOT, CONFIG_DIR, AGENT_ROOT
+from codebase_memory import CodebaseMemoryManager
+from settings import PROJECT_ROOT, load_model
 from Tools import DEEP_AGENT_TOOLS
 
 
@@ -142,7 +141,9 @@ def get_skill_directories() -> list[str]:
     ]
 
 
-async def build_agent():
+async def build_agent(
+    code_index: CodebaseMemoryManager | None = None,
+):
     """Create the Deep Agent with Skills and MCP code-index tools."""
 
     backend = FilesystemBackend(
@@ -150,7 +151,8 @@ async def build_agent():
         virtual_mode=True,
     )
 
-    code_index_tools = await load_codebase_memory_tools()
+    code_index = code_index or CodebaseMemoryManager()
+    code_index_tools = await code_index.initialize()
 
     return create_deep_agent(
         model=load_model(),

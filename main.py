@@ -7,6 +7,7 @@ from langgraph.errors import GraphDrained
 from langgraph.runtime import RunControl
 
 from agent import build_agent
+from codebase_memory import CodebaseMemoryManager
 from observability import AgentObserver
 
 
@@ -100,13 +101,17 @@ async def run_agent_turn(
 async def main():
     """Run the Coding Agent command-line interface."""
 
-    agent = await build_agent()
     thread_id = str(uuid4())
     observer = AgentObserver(thread_id)
+    code_index = CodebaseMemoryManager(
+        event_handler=observer.code_index,
+    )
+    agent = await build_agent(code_index)
 
 
     print("CodingAgent111")
     print("输入 /new 开始新会话，输入 /exit 退出。")
+    print("输入 /index 更新代码索引，输入 /index-status 查看状态。")
     print("回答过程中按 Ctrl+C 可以中断当前回答。")
     print(f"日志文件: {observer.path}")
 
@@ -140,9 +145,24 @@ async def main():
                 observer.close()
                 thread_id = str(uuid4())
                 observer = AgentObserver(thread_id)
+                code_index.set_event_handler(observer.code_index)
 
                 print("已开始新会话。")
                 print(f"日志文件: {observer.path}")
+                continue
+
+
+            if user_input.lower() == "/index":
+
+                observer.command("/index")
+                await code_index.index()
+                continue
+
+
+            if user_input.lower() == "/index-status":
+
+                observer.command("/index-status")
+                await code_index.status()
                 continue
 
 

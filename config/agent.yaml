@@ -4,6 +4,9 @@ model:
   temperature: 0.0
 code_index:
   enabled: true
+  # 索引不存在时自动创建。
   auto_index: true
+  # 已有索引时是否在每次启动都主动刷新。
+  refresh_on_start: false
   required: false
   command: codebase-memory-mcp
