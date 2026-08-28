@@ -1,50 +1,132 @@
-import json
-import re
+"""Terminal rendering and Langfuse tracing for the Coding Agent."""
 
-from datetime import datetime, timezone
-from pathlib import Path
+from __future__ import annotations
+
+import json
+import os
+import re
 from time import perf_counter
 from typing import Any
 
+from dotenv import load_dotenv
 from langchain_core.messages import AIMessage
+from langfuse import Langfuse, propagate_attributes
+from langfuse.langchain import CallbackHandler
+from langfuse.types import (
+    MaskOtelSpansParams,
+    MaskOtelSpansResult,
+    OtelSpanPatch,
+)
+
+from settings import CONFIG_DIR
 
 
-LOG_DIR = Path(__file__).parent.resolve() / "logs"
 TERMINAL_LIMIT = 1000
-LOG_LIMIT = 20000
-
 SECRET_PATTERN = re.compile(
     r"(?i)(api[_ -]?key|password|secret|token)"
     r"(\s*[:=]\s*)([^\s,}\]]+)"
 )
 
 
-class AgentObserver:
-    """Display Agent events and save one JSONL log per session."""
+def _redact_text(text: str) -> str:
+    """Remove common credentials before displaying or exporting text."""
 
-    def __init__(self, thread_id: str, log_dir: str | Path = LOG_DIR):
+    text = SECRET_PATTERN.sub(r"\1\2<redacted>", text)
+    text = re.sub(
+        r"\bsk-[A-Za-z0-9_-]{10,}\b",
+        "sk-<redacted>",
+        text,
+    )
+    return re.sub(
+        r"(?i)(bearer\s+)[^\s,}\]]+",
+        r"\1<redacted>",
+        text,
+    )
+
+
+def _mask_otel_spans(
+    *,
+    params: MaskOtelSpansParams,
+) -> MaskOtelSpansResult:
+    """Redact secrets from every span immediately before Langfuse export."""
+
+    patches = {}
+
+    for identifier, span in params.spans.items():
+        replacements = {
+            key: masked
+            for key, value in span.attributes.items()
+            if isinstance(value, str)
+            if (masked := _redact_text(value)) != value
+        }
+        if replacements:
+            patches[identifier] = OtelSpanPatch(
+                set_attributes=replacements,
+            )
+
+    return MaskOtelSpansResult(span_patches=patches)
+
+
+class AgentObserver:
+    """Render live events locally and trace Agent runs with Langfuse."""
+
+    def __init__(self, thread_id: str):
         self.thread_id = thread_id
-        self.log_dir = Path(log_dir).resolve()
-        self.write_error_reported = False
         self._streaming = False
         self._stream_buffer: list[str] = []
         self._tool_started_at: dict[str, float] = {}
+        self.langfuse: Langfuse | None = None
+        self.callback: CallbackHandler | None = None
 
-        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        self.path = self.log_dir / f"{timestamp}-{thread_id[:8]}.jsonl"
-        self._write("session_start")
+        load_dotenv(CONFIG_DIR / ".env", override=False)
+        public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
+        secret_key = os.getenv("LANGFUSE_SECRET_KEY")
 
-    def user(self, content: str):
-        self._write("user", content=content)
+        if public_key and secret_key:
+            self.langfuse = Langfuse(
+                public_key=public_key,
+                secret_key=secret_key,
+                base_url=os.getenv("LANGFUSE_BASE_URL") or None,
+                mask_otel_spans=_mask_otel_spans,
+            )
+            self.callback = CallbackHandler(public_key=public_key)
 
-    def error(self, error: Exception):
-        self._write("error", message=str(error))
+    @property
+    def enabled(self) -> bool:
+        return self.callback is not None
 
-    def interrupted(self, reason: str):
-        self._write("interrupted", reason=reason)
+    def set_session(self, thread_id: str) -> None:
+        """Start grouping following turns into another Langfuse session."""
 
-    def command(self, name: str):
-        self._write("command", name=name)
+        self.flush()
+        self.thread_id = thread_id
+
+    def configure(self, config: dict) -> dict:
+        """Attach Langfuse tracing and session metadata to a Runnable config."""
+
+        if self.callback is None:
+            return config
+
+        configured = dict(config)
+        configured["callbacks"] = [
+            *configured.get("callbacks", []),
+            self.callback,
+        ]
+        configured["metadata"] = {
+            **configured.get("metadata", {}),
+            "langfuse_session_id": self.thread_id,
+            "langfuse_tags": ["coding-agent", "cli"],
+        }
+        configured.setdefault("run_name", "CodingAgent111 turn")
+        return configured
+
+    def flush(self) -> None:
+        if self.langfuse is not None:
+            self.langfuse.flush()
+
+    def close(self) -> None:
+        if self.langfuse is not None:
+            self.langfuse.shutdown()
 
     def code_index(
         self,
@@ -53,23 +135,27 @@ class AgentObserver:
         message: str,
         show: bool = True,
         **data: Any,
-    ):
-        """Display and log a code-index lifecycle event."""
+    ) -> None:
+        """Display and trace a code-index lifecycle event."""
 
         if show:
             self._show("Code Index", message)
-        self._write(
-            "code_index",
-            event=event,
-            message=message,
-            **data,
-        )
 
-    def close(self):
-        self._write("session_end")
+        if self.langfuse is not None:
+            level = "ERROR" if event.endswith("error") else "DEFAULT"
+            with propagate_attributes(
+                session_id=self.thread_id,
+                tags=["coding-agent", "code-index"],
+            ):
+                self.langfuse.create_event(
+                    name=f"code-index.{event}",
+                    input=data or None,
+                    output=message,
+                    level=level,
+                )
 
-    def handle(self, event: Any):
-        """Display and log one event from agent.astream_events()."""
+    def handle(self, event: Any) -> None:
+        """Render one event from agent.astream_events()."""
 
         if not isinstance(event, dict):
             return
@@ -79,8 +165,7 @@ class AgentObserver:
         data = event.get("data") or {}
 
         if event_type == "on_chat_model_stream":
-            chunk = data.get("chunk")
-            text = self._message_text(chunk)
+            text = self._message_text(data.get("chunk"))
             if not text:
                 return
             if not self._streaming:
@@ -97,7 +182,7 @@ class AgentObserver:
                 self._streaming = False
             output = data.get("output")
             if isinstance(output, AIMessage):
-                self._handle_ai_message(output, streamed_text=streamed_text)
+                self._handle_ai_message(output, streamed_text)
 
         elif event_type == "on_tool_start":
             run_id = str(event.get("run_id", ""))
@@ -105,64 +190,52 @@ class AgentObserver:
                 self._tool_started_at[run_id] = perf_counter()
 
         elif event_type == "on_tool_end":
-            output = data.get("output")
-            content = self._message_text(output)
+            content = self._message_text(data.get("output"))
             duration_ms = self._tool_duration(event.get("run_id"))
             title = f"Tool Result: {name}"
             if duration_ms is not None:
                 title += f" ({duration_ms} ms)"
             self._show(title, content)
-            self._write(
-                "tool_result",
-                tool=name,
-                content=content,
-                duration_ms=duration_ms,
-            )
 
         elif event_type == "on_tool_error":
-            duration_ms = self._tool_duration(event.get("run_id"))
-            error = data.get("error")
-            self._show(f"Tool Error: {name}", error)
-            self._write(
-                "tool_error",
-                tool=name,
-                message=str(error),
-                duration_ms=duration_ms,
-            )
+            self._tool_duration(event.get("run_id"))
+            self._show(f"Tool Error: {name}", data.get("error"))
 
-
-    def _handle_ai_message(self, message: AIMessage, streamed_text: str = ""):
+    def _handle_ai_message(
+        self,
+        message: AIMessage,
+        streamed_text: str,
+    ) -> None:
         for tool_call in message.tool_calls:
-            name = tool_call.get("name", "unknown")
-            arguments = tool_call.get("args", {})
-
-            self._show(f"Tool Call: {name}", arguments, json_value=True)
-            self._write(
-                "tool_call",
-                tool=name,
-                tool_call_id=tool_call.get("id"),
-                arguments=arguments
+            self._show(
+                f"Tool Call: {tool_call.get('name', 'unknown')}",
+                tool_call.get("args", {}),
+                json_value=True,
             )
 
         text = self._message_text(message).strip() or streamed_text.strip()
-        if text:
-            if not streamed_text:
-                self._show("Agent", text)
-            self._write("assistant", content=text)
+        if text and not streamed_text:
+            self._show("Agent", text)
 
-    def _show(self, title: str, value: Any, json_value: bool = False):
-        """Print one terminal event with redaction and truncation."""
-
+    def _show(
+        self,
+        title: str,
+        value: Any,
+        json_value: bool = False,
+    ) -> None:
         if json_value:
             value = json.dumps(
-                self._sanitize(value),
+                value,
                 ensure_ascii=False,
                 indent=2,
-                default=str
+                default=str,
             )
 
         print(f"\n[{title}]")
-        print(self._clean(str(value), TERMINAL_LIMIT))
+        text = _redact_text(str(value))
+        if len(text) > TERMINAL_LIMIT:
+            text = text[:TERMINAL_LIMIT] + "\n... <truncated>"
+        print(text)
 
     def _tool_duration(self, run_id: Any) -> int | None:
         started_at = self._tool_started_at.pop(str(run_id or ""), None)
@@ -170,81 +243,8 @@ class AgentObserver:
             return None
         return round((perf_counter() - started_at) * 1000)
 
-    def _write(self, event_type: str, **data: Any):
-        """Write one safe log event without interrupting the Agent."""
-
-        record = self._sanitize({
-            "time": datetime.now(timezone.utc).isoformat(),
-            "thread_id": self.thread_id,
-            "type": event_type,
-            **data
-        })
-
-        try:
-            self.log_dir.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as log_file:
-                log_file.write(
-                    json.dumps(record, ensure_ascii=False, default=str)
-                    + "\n"
-                )
-        except OSError as e:
-            if not self.write_error_reported:
-                print(f"[Log Warning] Failed to write log: {e}")
-                self.write_error_reported = True
-
-    def _sanitize(self, value: Any, key: str = "") -> Any:
-        """Recursively redact secrets and limit string values."""
-
-        normalized_key = key.lower().replace("-", "_")
-        secret_suffixes = (
-            "api_key",
-            "apikey",
-            "authorization",
-            "password",
-            "secret",
-            "token"
-        )
-
-        if normalized_key.endswith(secret_suffixes):
-            return "<redacted>"
-        if isinstance(value, dict):
-            return {
-                str(item_key): self._sanitize(item_value, str(item_key))
-                for item_key, item_value in value.items()
-            }
-        if isinstance(value, (list, tuple)):
-            return [self._sanitize(item) for item in value]
-        if isinstance(value, str):
-            return self._clean(value, LOG_LIMIT)
-        return value
-
-    @staticmethod
-    def _clean(text: str, limit: int) -> str:
-        """Redact secrets in text and truncate long content."""
-
-        text = SECRET_PATTERN.sub(r"\1\2<redacted>", text)
-        text = re.sub(
-            r"\bsk-[A-Za-z0-9_-]{10,}\b",
-            "sk-<redacted>",
-            text
-        )
-        text = re.sub(
-            r"(?i)(bearer\s+)[^\s,}\]]+",
-            r"\1<redacted>",
-            text
-        )
-
-        if len(text) <= limit:
-            return text
-        return (
-            text[:limit]
-            + f"\n... <truncated {len(text) - limit} characters>"
-        )
-
     @staticmethod
     def _message_text(message: Any) -> str:
-        """Extract visible text from a LangChain message or raw value."""
-
         if message is None:
             return ""
         if isinstance(message, str):

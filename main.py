@@ -65,21 +65,18 @@ async def run_agent_turn(
 
     except GraphDrained as e:
 
-        observer.interrupted(e.reason)
         print("\n[Interrupted] 当前回答已中断。")
         return False
 
 
     except asyncio.CancelledError:
 
-        observer.interrupted("forced_interrupt")
         print("\n[Interrupted] 当前回答已强制中断。")
         return False
 
 
     except Exception as e:
 
-        observer.error(e)
         print(f"\nAgent execution failed: {e}")
         return False
 
@@ -113,7 +110,10 @@ async def main():
     print("输入 /new 开始新会话，输入 /exit 退出。")
     print("输入 /index 更新代码索引，输入 /index-status 查看状态。")
     print("回答过程中按 Ctrl+C 可以中断当前回答。")
-    print(f"日志文件: {observer.path}")
+    print(
+        "Langfuse 追踪: "
+        + ("已启用" if observer.enabled else "未配置")
+    )
 
 
     try:
@@ -142,26 +142,21 @@ async def main():
 
             if user_input.lower() == "/new":
 
-                observer.close()
                 thread_id = str(uuid4())
-                observer = AgentObserver(thread_id)
-                code_index.set_event_handler(observer.code_index)
+                observer.set_session(thread_id)
 
                 print("已开始新会话。")
-                print(f"日志文件: {observer.path}")
                 continue
 
 
             if user_input.lower() == "/index":
 
-                observer.command("/index")
                 await code_index.index()
                 continue
 
 
             if user_input.lower() == "/index-status":
 
-                observer.command("/index-status")
                 await code_index.status()
                 continue
 
@@ -172,9 +167,7 @@ async def main():
                     "thread_id": thread_id
                 }
             }
-
-
-            observer.user(user_input)
+            config = observer.configure(config)
 
 
             await run_agent_turn(
