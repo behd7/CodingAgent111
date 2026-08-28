@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import platform
@@ -17,10 +18,15 @@ from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from settings import CONFIG_DIR, PROJECT_ROOT
+from Tools.tool_runtime import invoke_tool_with_timeout
 
 
 CONFIG_FILE = CONFIG_DIR / "agent.yaml"
 IndexEventHandler = Callable[..., None]
+CONNECT_TIMEOUT = 30
+DISCOVERY_TIMEOUT = 15
+INDEX_TIMEOUT = 300
+STATUS_TIMEOUT = 15
 
 
 # 索引由程序更新；Agent 只获得只读查询工具。
@@ -149,7 +155,10 @@ class CodebaseMemoryManager:
 
         try:
             self.client = self._create_client()
-            loaded_tools = await self.client.get_tools()
+            loaded_tools = await asyncio.wait_for(
+                self.client.get_tools(),
+                timeout=CONNECT_TIMEOUT,
+            )
             self.tools = {tool.name: tool for tool in loaded_tools}
             self.available = True
 
@@ -226,8 +235,10 @@ class CodebaseMemoryManager:
         started_at = perf_counter()
 
         try:
-            result = await index_tool.ainvoke(
-                {"repo_path": str(self.project_root)}
+            result = await invoke_tool_with_timeout(
+                index_tool,
+                {"repo_path": str(self.project_root)},
+                timeout=INDEX_TIMEOUT,
             )
             await self._discover_project()
             payload = _result_json(result)
@@ -285,8 +296,10 @@ class CodebaseMemoryManager:
         started_at = perf_counter()
 
         try:
-            result = await status_tool.ainvoke(
-                {"project": self.project_name}
+            result = await invoke_tool_with_timeout(
+                status_tool,
+                {"project": self.project_name},
+                timeout=STATUS_TIMEOUT,
             )
             payload = _result_json(result)
             duration_ms = self._duration_ms(started_at)
@@ -317,7 +330,11 @@ class CodebaseMemoryManager:
         if list_tool is None:
             raise RuntimeError("MCP server did not provide list_projects")
 
-        result = await list_tool.ainvoke({})
+        result = await invoke_tool_with_timeout(
+            list_tool,
+            {},
+            timeout=DISCOVERY_TIMEOUT,
+        )
         projects = _result_json(result).get("projects", [])
         expected_root = os.path.normcase(str(self.project_root))
         self.project_name = None

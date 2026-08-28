@@ -6,7 +6,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from codebase_memory import CodebaseMemoryManager
 from settings import PROJECT_ROOT, load_model
-from Tools import DEEP_AGENT_TOOLS
+from Tools import DEEP_AGENT_TOOLS, ToolTimeoutMiddleware
 
 
 
@@ -160,6 +160,7 @@ async def build_agent(
             *DEEP_AGENT_TOOLS,
             *code_index_tools,
         ],
+        middleware=[ToolTimeoutMiddleware()],
         system_prompt=build_system_prompt(),
         skills=get_skill_directories() or None,
         backend=backend,

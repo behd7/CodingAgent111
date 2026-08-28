@@ -167,6 +167,7 @@ async def main():
 
 
             config = {
+                "recursion_limit": 50,
                 "configurable": {
                     "thread_id": thread_id
                 }
