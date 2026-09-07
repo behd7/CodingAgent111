@@ -1,3 +1,5 @@
+"""项目路径、环境变量和模型配置。"""
+
 from pathlib import Path
 
 import yaml
@@ -19,18 +21,15 @@ PROJECT_MARKERS = (
 
 
 def detect_project_root(start: Path | None = None) -> Path:
-    """Find the nearest ancestor containing a project marker."""
+    """向上查找最近的项目根目录；找不到时返回起始目录。"""
 
     start = (start or Path.cwd()).resolve()
     current = start
-
     while True:
         if any((current / marker).exists() for marker in PROJECT_MARKERS):
             return current
-
         if current.parent == current:
             return start
-
         current = current.parent
 
 
@@ -39,24 +38,24 @@ AGENT_ROOT = Path(__file__).parent.resolve()
 CONFIG_DIR = AGENT_ROOT / "config"
 
 
+def _load_agent_config() -> dict:
+    """读取 Agent YAML 配置，并为缺少内容提供空映射。"""
+
+    config_path = CONFIG_DIR / "agent.yaml"
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    if not isinstance(config, dict):
+        raise ValueError(f"Agent 配置必须是对象：{config_path}")
+    return config
+
+
 def load_model():
-    """Load model config and create the chat model."""
+    """加载环境变量并创建 LangChain 聊天模型。"""
 
-    # 加载 API Key、Base URL 等私密信息。
-    # override=False 表示系统环境变量优先。
-    load_dotenv(
-        CONFIG_DIR / ".env",
-        override=False
-    )
+    # 系统环境变量优先，便于部署环境覆盖本地配置且不泄露密钥。
+    load_dotenv(CONFIG_DIR / ".env", override=False)
+    config = _load_agent_config()
+    model_config = config.get("model")
+    if not isinstance(model_config, dict):
+        raise ValueError("agent.yaml 缺少有效的 model 配置。")
 
-
-    # agent.yaml 中 model 下的字段可以直接传给
-    # LangChain 的 init_chat_model。
-    config = yaml.safe_load(
-        (CONFIG_DIR / "agent.yaml").read_text(
-            encoding="utf-8"
-        )
-    )
-
-
-    return init_chat_model(**config["model"])
+    return init_chat_model(**model_config)

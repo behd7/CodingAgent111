@@ -61,17 +61,12 @@ CodingAgent111/
 ├── skills/            # 项目级 Skills，每个 Skill 一个目录 + SKILL.md
 │   └── README.md
 ├── Tools/
-│   ├── __init__.py     # 汇总 ALL_TOOLS / DEEP_AGENT_TOOLS
-│   └── Read_tools/     # 具体工具实现
-│       ├── list_file_tool.py
-│       ├── glob_file_tool.py
-│       ├── grep_tool.py
-│       ├── read_file_tool.py
-│       ├── write_file_tool.py
-│       ├── edit_file_tool.py
-│       ├── apply_patch_tool.py
-│       ├── file_operation_tool.py   # move_file / delete_file
-│       ├── git_tool.py              # git_status / git_diff
+│   ├── __init__.py     # 汇总自定义扩展工具
+│   └── Read_tools/     # 自定义扩展工具实现
+│       ├── _common.py                # 路径校验与搜索公共逻辑
+│       ├── apply_patch_tool.py       # apply_patch
+│       ├── file_operation_tool.py    # move_file
+│       ├── git_tool.py               # git_status / git_diff
 │       └── bash_tool.py
 ├── logs/               # 运行日志（不入库）
 └── AGENTS.md           # 本文件
@@ -83,25 +78,18 @@ CodingAgent111/
 
 `Tools/__init__.py` 暴露两个列表：
 
-- `ALL_TOOLS`：全部自研工具（含与原生重名者），仅作汇总参考。
-- `DEEP_AGENT_TOOLS`：实际注入 Agent 的工具，仅保留 `apply_patch`、`move_file`、`delete_file`、`bash`、`git_status`、`git_diff`。
+- `ALL_TOOLS` / `DEEP_AGENT_TOOLS`：当前项目实际使用的自定义扩展工具，包含 `apply_patch`、`move_file`、`bash`、`git_status`、`git_diff`。
+- DeepAgents 已内置 `ls`、`read_file`、`write_file`、`edit_file`、`delete`、`glob`、`grep`，项目不再重复维护这些工具。
 
 | 工具 | 文件 | 用途 |
 | --- | --- | --- |
-| `list_files` | `list_file_tool.py` | 单层列目录，返回 `[DIR]`/`[FILE]` |
-| `glob_files` | `glob_file_tool.py` | 按文件名模式递归匹配，忽略 `.git/__pycache__/node_modules` 等 |
-| `grep` | `grep_tool.py` | 正则搜文本内容，忽略大小写 |
-| `read_file` | `read_file_tool.py` | 按行号区间读文件，返回带行号输出 |
-| `write_file` | `write_file_tool.py` | 创建或完整覆盖文件，自动建父目录 |
-| `edit_file` | `edit_file_tool.py` | 精确替换唯一匹配的文本块 |
 | `apply_patch` | `apply_patch_tool.py` | 多文件补丁，先全量内存验证再原子落盘 |
 | `move_file` | `file_operation_tool.py` | 安全移动/重命名，目标已存在则拒绝 |
-| `delete_file` | `file_operation_tool.py` | 仅删普通文件，不删目录 |
 | `git_status` | `git_tool.py` | `git status --short` |
 | `git_diff` | `git_tool.py` | `git diff`，可选 `--cached` 与路径 |
 | `bash` | `bash_tool.py` | Shell 执行，默认超时 60s（1–300s） |
 
-安全约定：所有文件工具均以 `PROJECT_ROOT = Path.cwd().resolve()` 为根，用 `target.relative_to(PROJECT_ROOT)` 校验，拒绝路径逃逸。`bash` 的 `cwd` 也固定为 `PROJECT_ROOT`。
+安全约定：自定义文件工具统一通过 `Read_tools/_common.py` 校验项目路径，拒绝路径逃逸。DeepAgents 内置文件工具使用 `FilesystemBackend` 管理虚拟路径；`bash` 的 `cwd` 固定为项目根目录。
 
 ---
 
