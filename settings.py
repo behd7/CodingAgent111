@@ -1,6 +1,7 @@
 """项目路径、环境变量和模型配置。"""
 
 from pathlib import Path
+from typing import Any
 
 import yaml
 from dotenv import load_dotenv
@@ -38,7 +39,7 @@ AGENT_ROOT = Path(__file__).parent.resolve()
 CONFIG_DIR = AGENT_ROOT / "config"
 
 
-def _load_agent_config() -> dict:
+def load_agent_config() -> dict[str, Any]:
     """读取 Agent YAML 配置，并为缺少内容提供空映射。"""
 
     config_path = CONFIG_DIR / "agent.yaml"
@@ -53,7 +54,7 @@ def load_model():
 
     # 系统环境变量优先，便于部署环境覆盖本地配置且不泄露密钥。
     load_dotenv(CONFIG_DIR / ".env", override=False)
-    config = _load_agent_config()
+    config = load_agent_config()
     model_config = config.get("model")
     if not isinstance(model_config, dict):
         raise ValueError("agent.yaml 缺少有效的 model 配置。")

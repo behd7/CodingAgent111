@@ -6,12 +6,13 @@ from langchain.tools import tool
 from pydantic import BaseModel, Field
 
 from Tools.Read_tools._common import PROJECT_ROOT
+from Tools.tool_runtime import DEFAULT_TOOL_TIMEOUT
 
 
 class BashInput(BaseModel):
     command: str = Field(description="要在项目根目录执行的 Shell 命令。")
     timeout: int = Field(
-        default=60,
+        default=DEFAULT_TOOL_TIMEOUT,
         ge=1,
         le=300,
         description="命令最长执行时间（秒）。",
@@ -40,8 +41,19 @@ def _decode_output(value: bytes) -> str:
     return value.decode("utf-8", errors="replace")
 
 
+def _format_result(command: str, returncode: int | None, stdout: str, stderr: str) -> str:
+    """统一格式化命令执行结果，便于 Agent 判断命令是否成功。"""
+
+    return (
+        f"COMMAND:\n{command}\n\n"
+        f"EXIT CODE:\n{returncode}\n\n"
+        f"STDOUT:\n{stdout}\n\n"
+        f"STDERR:\n{stderr}"
+    ).strip()
+
+
 @tool(args_schema=BashInput)
-async def bash(command: str, timeout: int = 60) -> str:
+async def bash(command: str, timeout: int = DEFAULT_TOOL_TIMEOUT) -> str:
     """在项目根目录执行命令并返回退出码、标准输出和错误输出。"""
 
     process: asyncio.subprocess.Process | None = None
@@ -60,12 +72,7 @@ async def bash(command: str, timeout: int = 60) -> str:
 
         stdout = _decode_output(stdout_bytes)
         stderr = _decode_output(stderr_bytes)
-        return (
-            f"COMMAND:\n{command}\n\n"
-            f"EXIT CODE:\n{process.returncode}\n\n"
-            f"STDOUT:\n{stdout}\n\n"
-            f"STDERR:\n{stderr}"
-        ).strip()
+        return _format_result(command, process.returncode, stdout, stderr)
     except asyncio.TimeoutError:
         if process is not None:
             await _stop_process(process)

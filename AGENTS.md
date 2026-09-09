@@ -13,11 +13,12 @@
 - `settings.py`：定位项目根目录，读取 `config/agent.yaml` 和本地环境变量，创建聊天模型。
 - `codebase_memory.py`：连接 codebase-memory-mcp，发现项目索引并执行索引更新/状态查询。
 - `observability.py`：展示 Agent 事件、记录 Langfuse 追踪并脱敏敏感信息。
-- `Tools/`：自定义扩展工具及统一超时控制。
+- `Tools/`：自定义扩展工具及统一超时、重复调用控制。
   - `apply_patch`：校验后原子应用多文件补丁。
   - `move_file`：在项目内移动或重命名文件。
   - `bash`：在项目根目录执行 Shell 命令并控制超时。
   - `git_status`、`git_diff`：查看 Git 状态和差异。
+  - `ToolTimeoutMiddleware`：在同一线程同一轮任务中阻止连续相同签名调用，签名写入 `ToolMessage.additional_kwargs["call_signature"]`。
   - DeepAgents 已提供 `ls`、`read_file`、`write_file`、`edit_file`、`delete`、`glob`、`grep`，项目不重复维护这些工具。
 - `config/agent.yaml`：模型和代码索引配置；`config/.env`：本地密钥等环境变量，不读取、不提交。
 - `tests/`：Python `unittest` 测试。

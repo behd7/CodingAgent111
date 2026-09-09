@@ -22,6 +22,8 @@ from settings import CONFIG_DIR
 
 
 TERMINAL_LIMIT = 1000
+AGENT_TAGS = ("coding-agent", "cli")
+CODE_INDEX_TAGS = ("coding-agent", "code-index")
 SECRET_PATTERN = re.compile(
     r"(?i)(api[_ -]?key|password|secret|token)"
     r"(\s*[:=]\s*)([^\s,}\]]+)"
@@ -52,6 +54,17 @@ def _mask_otel_spans(*, params: MaskOtelSpansParams) -> MaskOtelSpansResult:
     return MaskOtelSpansResult(span_patches=patches)
 
 
+def _load_langfuse_credentials() -> tuple[str, str] | None:
+    """加载可选的 Langfuse 凭据；缺少任一密钥时保持关闭。"""
+
+    load_dotenv(CONFIG_DIR / ".env", override=False)
+    public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
+    secret_key = os.getenv("LANGFUSE_SECRET_KEY")
+    if not public_key or not secret_key:
+        return None
+    return public_key, secret_key
+
+
 class AgentObserver:
     """实时展示 Agent 事件，并按会话写入可选的 Langfuse 追踪。"""
 
@@ -63,11 +76,10 @@ class AgentObserver:
         self.langfuse: Langfuse | None = None
         self.callback: CallbackHandler | None = None
 
-        load_dotenv(CONFIG_DIR / ".env", override=False)
-        public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
-        secret_key = os.getenv("LANGFUSE_SECRET_KEY")
-        if not public_key or not secret_key:
+        credentials = _load_langfuse_credentials()
+        if credentials is None:
             return
+        public_key, secret_key = credentials
 
         self.langfuse = Langfuse(
             public_key=public_key,
@@ -101,7 +113,7 @@ class AgentObserver:
         configured["metadata"] = {
             **configured.get("metadata", {}),
             "langfuse_session_id": self.thread_id,
-            "langfuse_tags": ["coding-agent", "cli"],
+            "langfuse_tags": list(AGENT_TAGS),
         }
         configured.setdefault("run_name", "CodingAgent111 turn")
         return configured
@@ -132,7 +144,7 @@ class AgentObserver:
         level = "ERROR" if event.endswith("error") else "DEFAULT"
         with propagate_attributes(
             session_id=self.thread_id,
-            tags=["coding-agent", "code-index"],
+            tags=list(CODE_INDEX_TAGS),
         ):
             self.langfuse.create_event(
                 name=f"code-index.{event}",

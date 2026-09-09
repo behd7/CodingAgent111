@@ -13,20 +13,19 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-import yaml
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
-from settings import CONFIG_DIR, PROJECT_ROOT
+from settings import PROJECT_ROOT, load_agent_config
 from Tools.tool_runtime import invoke_tool_with_timeout
 
 
-CONFIG_FILE = CONFIG_DIR / "agent.yaml"
 IndexEventHandler = Callable[..., None]
 CONNECT_TIMEOUT = 30
 DISCOVERY_TIMEOUT = 15
 INDEX_TIMEOUT = 300
 STATUS_TIMEOUT = 15
+DEFAULT_MCP_COMMAND = "codebase-memory-mcp"
 
 # 索引更新属于程序控制流程；Agent 只接收只读查询工具，避免误改索引状态。
 READ_ONLY_TOOLS = frozenset(
@@ -49,8 +48,9 @@ READ_ONLY_TOOLS = frozenset(
 def _load_config() -> dict[str, Any]:
     """读取代码索引配置；配置缺失时使用默认行为。"""
 
-    config = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8")) or {}
-    if not isinstance(config, dict):
+    try:
+        config = load_agent_config()
+    except ValueError:
         return {}
     code_index = config.get("code_index", {})
     return code_index if isinstance(code_index, dict) else {}
@@ -147,73 +147,94 @@ class CodebaseMemoryManager:
         self._emit("connect_start", "正在连接 codebase-memory-mcp...")
         started_at = perf_counter()
         try:
-            self.client = self._create_client()
-            loaded_tools = await asyncio.wait_for(
-                self.client.get_tools(),
-                timeout=CONNECT_TIMEOUT,
-            )
-            self.tools = {tool.name: tool for tool in loaded_tools}
-            self.available = True
-            await self._discover_project()
-
-            if self.project_name is None:
-                self._emit("index_missing", "当前仓库还没有代码索引。")
-                if self.config.get("auto_index", True):
-                    await self.index(reason="startup_missing")
-            else:
-                self._emit("index_found", f"已找到当前仓库索引：{self.project_name}")
-                if self.config.get("refresh_on_start", False):
-                    await self.index(reason="startup_refresh")
-
-            selected_tools = self._selected_tools()
-            self._emit(
-                "connect_end",
-                f"代码索引已就绪，加载 {len(selected_tools)} 个查询工具。",
-                duration_ms=self._duration_ms(started_at),
-                tool_count=len(selected_tools),
-                project=self.project_name,
-            )
-            return selected_tools
+            await self._connect()
+            await self._prepare_index()
+            return self._finish_initialization(started_at)
         except Exception as error:
-            self.available = False
-            self._emit(
-                "connect_error",
-                f"codebase-memory-mcp 不可用：{error}",
-                duration_ms=self._duration_ms(started_at),
-                error=str(error),
-            )
-            if self.config.get("required", False):
-                raise RuntimeError(
-                    f"Failed to initialize codebase-memory-mcp: {error}"
-                ) from error
+            return self._handle_initialization_error(error, started_at)
 
-            self._emit("fallback", "Agent 将继续使用普通文件搜索工具。")
-            return []
+    async def _connect(self) -> None:
+        """创建 MCP 客户端并缓存服务端工具。"""
+
+        self.client = self._create_client()
+        loaded_tools = await asyncio.wait_for(
+            self.client.get_tools(),
+            timeout=CONNECT_TIMEOUT,
+        )
+        self.tools = {tool.name: tool for tool in loaded_tools}
+        self.available = True
+
+    async def _prepare_index(self) -> None:
+        """发现当前项目，并按启动配置决定是否更新索引。"""
+
+        await self._discover_project()
+        if self.project_name is None:
+            self._emit("index_missing", "当前仓库还没有代码索引。")
+            if self.config.get("auto_index", True):
+                await self.index(reason="startup_missing")
+            return
+
+        self._emit("index_found", f"已找到当前仓库索引：{self.project_name}")
+        if self.config.get("refresh_on_start", False):
+            await self.index(reason="startup_refresh")
+
+    def _finish_initialization(self, started_at: float) -> list[BaseTool]:
+        """筛选查询工具并发送连接完成事件。"""
+
+        selected_tools = self._selected_tools()
+        self._emit(
+            "connect_end",
+            f"代码索引已就绪，加载 {len(selected_tools)} 个查询工具。",
+            duration_ms=self._duration_ms(started_at),
+            tool_count=len(selected_tools),
+            project=self.project_name,
+        )
+        return selected_tools
+
+    def _handle_initialization_error(
+        self,
+        error: Exception,
+        started_at: float,
+    ) -> list[BaseTool]:
+        """记录连接失败，并根据 required 配置决定是否抛出异常。"""
+
+        self.available = False
+        self._emit(
+            "connect_error",
+            f"codebase-memory-mcp 不可用：{error}",
+            duration_ms=self._duration_ms(started_at),
+            error=str(error),
+        )
+        if self.config.get("required", False):
+            raise RuntimeError(
+                f"Failed to initialize codebase-memory-mcp: {error}"
+            ) from error
+
+        self._emit("fallback", "Agent 将继续使用普通文件搜索工具。")
+        return []
 
     async def index(self, reason: str = "manual") -> str:
         """创建或增量更新当前仓库的代码索引。"""
 
         if not self.available:
-            message = "代码索引后端当前不可用。"
-            self._emit("index_unavailable", message, reason=reason)
-            return message
+            return self._emit_and_return(
+                "index_unavailable",
+                "代码索引后端当前不可用。",
+                reason=reason,
+            )
 
         index_tool = self.tools.get("index_repository")
         if index_tool is None:
-            message = "MCP 服务没有提供 index_repository 工具。"
-            self._emit("index_error", message, reason=reason)
-            return message
+            return self._emit_and_return(
+                "index_error",
+                "MCP 服务没有提供 index_repository 工具。",
+                reason=reason,
+            )
 
         self._emit("index_start", "正在增量更新当前仓库索引...", reason=reason)
         started_at = perf_counter()
         try:
-            result = await invoke_tool_with_timeout(
-                index_tool,
-                {"repo_path": str(self.project_root)},
-                timeout=INDEX_TIMEOUT,
-            )
-            await self._discover_project()
-            payload = _result_json(result)
+            payload = await self._run_index(index_tool)
             duration_ms = self._duration_ms(started_at)
             message = f"索引更新完成，用时 {duration_ms / 1000:.2f} 秒。"
             self._emit(
@@ -237,6 +258,17 @@ class CodebaseMemoryManager:
             )
             return message
 
+    async def _run_index(self, index_tool: BaseTool) -> dict[str, Any]:
+        """执行索引更新并重新发现项目名称。"""
+
+        result = await invoke_tool_with_timeout(
+            index_tool,
+            {"repo_path": str(self.project_root)},
+            timeout=INDEX_TIMEOUT,
+        )
+        await self._discover_project()
+        return _result_json(result)
+
     async def status(
         self,
         *,
@@ -246,31 +278,32 @@ class CodebaseMemoryManager:
         """查询当前仓库代码索引状态。"""
 
         if not self.available:
-            message = "代码索引后端当前不可用。"
-            self._emit("status_unavailable", message, reason=reason)
-            return message
+            return self._emit_and_return(
+                "status_unavailable",
+                "代码索引后端当前不可用。",
+                reason=reason,
+            )
 
         if self.project_name is None:
             await self._discover_project()
         if self.project_name is None:
-            message = "当前仓库还没有代码索引，请执行 /index。"
-            self._emit("status_missing", message, reason=reason)
-            return message
+            return self._emit_and_return(
+                "status_missing",
+                "当前仓库还没有代码索引，请执行 /index。",
+                reason=reason,
+            )
 
         status_tool = self.tools.get("index_status")
         if status_tool is None:
-            message = "MCP 服务没有提供 index_status 工具。"
-            self._emit("status_error", message, reason=reason)
-            return message
+            return self._emit_and_return(
+                "status_error",
+                "MCP 服务没有提供 index_status 工具。",
+                reason=reason,
+            )
 
         started_at = perf_counter()
         try:
-            result = await invoke_tool_with_timeout(
-                status_tool,
-                {"project": self.project_name},
-                timeout=STATUS_TIMEOUT,
-            )
-            payload = _result_json(result)
+            payload = await self._read_index_status(status_tool)
             message = self._format_status(payload)
             self._emit(
                 "status",
@@ -287,6 +320,16 @@ class CodebaseMemoryManager:
             self._emit("status_error", message, reason=reason, error=str(error))
             return message
 
+    async def _read_index_status(self, status_tool: BaseTool) -> dict[str, Any]:
+        """读取索引状态并转换为统一字典。"""
+
+        result = await invoke_tool_with_timeout(
+            status_tool,
+            {"project": self.project_name},
+            timeout=STATUS_TIMEOUT,
+        )
+        return _result_json(result)
+
     async def _discover_project(self) -> None:
         """从 MCP 项目列表中找到与当前目录对应的索引项目。"""
 
@@ -300,20 +343,12 @@ class CodebaseMemoryManager:
             timeout=DISCOVERY_TIMEOUT,
         )
         projects = _result_json(result).get("projects", [])
-        expected_root = os.path.normcase(str(self.project_root))
-        self.project_name = None
-        for project in projects:
-            if not isinstance(project, dict) or not project.get("root_path"):
-                continue
-            candidate = os.path.normcase(str(Path(project["root_path"]).resolve()))
-            if candidate == expected_root:
-                self.project_name = project.get("name")
-                return
+        self.project_name = _find_project_name(projects, self.project_root)
 
     def _create_client(self) -> MultiServerMCPClient:
         """根据配置创建使用 stdio 通信的 MCP 客户端。"""
 
-        configured_command = self.config.get("command", "codebase-memory-mcp")
+        configured_command = self.config.get("command", DEFAULT_MCP_COMMAND)
         command = _resolve_command(str(configured_command))
         return MultiServerMCPClient(
             {
@@ -342,6 +377,12 @@ class CodebaseMemoryManager:
         elif show:
             print(f"[Code Index] {message}")
 
+    def _emit_and_return(self, event: str, message: str, **data: Any) -> str:
+        """发送生命周期事件并返回相同的用户提示。"""
+
+        self._emit(event, message, **data)
+        return message
+
     @staticmethod
     def _duration_ms(started_at: float) -> int:
         return round((perf_counter() - started_at) * 1000)
@@ -366,6 +407,20 @@ class CodebaseMemoryManager:
         )
         details.extend(f"{label}：{value}" for label, value in labels if value is not None)
         return "，".join(details)
+
+
+def _find_project_name(projects: Any, project_root: Path) -> str | None:
+    """从项目列表中按规范化根路径匹配当前项目。"""
+
+    expected_root = os.path.normcase(str(project_root))
+    for project in projects if isinstance(projects, list) else []:
+        if not isinstance(project, dict) or not project.get("root_path"):
+            continue
+        # normcase 兼容 Windows 大小写不敏感的路径比较。
+        candidate = os.path.normcase(str(Path(project["root_path"]).resolve()))
+        if candidate == expected_root:
+            return project.get("name")
+    return None
 
 
 async def load_codebase_memory_tools() -> list[BaseTool]:
